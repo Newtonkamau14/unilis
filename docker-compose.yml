@@ -1,0 +1,253 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: medical_ai_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ai_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-production}
+      POSTGRES_DB: ${POSTGRES_DB:-medical_ai}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./unilis/web-app/MEDICAL AI SYSTEM/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER:-ai_admin} -d $${POSTGRES_DB:-medical_ai}"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - ai_network
+
+  gateway:
+    build:
+      context: ./unilis/web-app/MEDICAL AI SYSTEM/GATEWAY
+    container_name: gateway_service
+    environment:
+      INGESTION_URL: http://ingestion:8001
+      OCR_URL: http://ocr:8002
+      DETECTION_URL: http://detection:8003
+      SCORING_URL: http://scoring:8004
+      VERIFICATION_URL: http://verification:8005
+      EXPLAINABILITY_URL: http://explainability:8011
+      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-300}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ingestion:
+        condition: service_healthy
+      ocr:
+        condition: service_healthy
+      detection:
+        condition: service_healthy
+      scoring:
+        condition: service_healthy
+      verification:
+        condition: service_healthy
+      explainability:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - ai_network
+
+  ingestion:
+    build:
+      context: ./unilis/web-app/MEDICAL AI SYSTEM/INGESTION
+    container_name: ingestion_service
+    environment:
+      STORAGE_PATH: /app/STORAGE
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - shared_storage:/app/STORAGE
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)\""
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - ai_network
+
+  ocr:
+    build:
+      context: ./unilis/web-app/MEDICAL AI SYSTEM/OCR
+    container_name: ocr_service
+    environment:
+      STORAGE_PATH: /app/STORAGE
+      TESSERACT_CONFIG: ${TESSERACT_CONFIG:---oem 3 --psm 6}
+      MIN_CONFIDENCE: ${MIN_CONFIDENCE:-70}
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ingestion:
+        condition: service_healthy
+    volumes:
+      - shared_storage:/app/STORAGE
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3)\""
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - ai_network
+
+  detection:
+    build:
+      context: ./unilis/web-app/MEDICAL AI SYSTEM/DETECTION
+    container_name: detection_service
+    environment:
+      YOLO_MODEL_PATH: /app/weights/yolo11m_medical.pt
+      UNET_MODEL_PATH: /app/weights/attention_unet.pth
+    ports:
+      - "8003:8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ocr:
+        condition: service_healthy
+    volumes:
+      - shared_storage:/app/STORAGE
+      - detection_output:/app/output
+      - detection_logs:/app/logs
+      - ./unilis/web-app/MEDICAL AI SYSTEM/DETECTION/weights:/app/weights:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3)\""
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - ai_network
+
+  scoring:
+    build:
+      context: ./unilis/web-app/MEDICAL AI SYSTEM/SCORING
+    container_name: scoring_service
+    ports:
+      - "8004:8004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/health', timeout=3)\""
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - ai_network
+
+  verification:
+    build:
+      context: ./unilis/web-app/MEDICAL AI SYSTEM/MULTIMODAL_VERIFICATION
+    container_name: verification_service
+    ports:
+      - "8005:8005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      detection:
+        condition: service_healthy
+      ocr:
+        condition: service_healthy
+    volumes:
+      - verification_models:/app/models
+      - verification_logs:/app/logs
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/health', timeout=3)\""
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - ai_network
+
+  explainability:
+    build:
+      context: ./unilis/web-app/MEDICAL AI SYSTEM/EXPLAINABILITY
+    container_name: explainability_service
+    environment:
+      OUTPUT_DIR: /app/outputs/explainability
+      HEATMAP_DIR: /app/outputs/explainability/heatmaps
+      OVERLAY_DIR: /app/outputs/explainability/overlays
+      REPORT_DIR: /app/outputs/explainability/reports
+      ATTENTION_DIR: /app/outputs/explainability/attention
+    ports:
+      - "8011:8011"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      scoring:
+        condition: service_healthy
+      verification:
+        condition: service_healthy
+    volumes:
+      - explainability_outputs:/app/outputs
+      - explainability_logs:/app/logs
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health', timeout=3)\""
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - ai_network
+
+volumes:
+  postgres_data:
+  shared_storage:
+  detection_output:
+  detection_logs:
+  verification_models:
+  verification_logs:
+  explainability_outputs:
+  explainability_logs:
+
+networks:
+  ai_network:
+    driver: bridge
